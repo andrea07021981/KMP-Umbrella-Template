@@ -1,0 +1,81 @@
+# frozen_string_literal: true
+
+opt_out_usage
+
+# CI lanes mirror .github/workflows/ci.yml (build/test only, no store deploy).
+
+REPO_ROOT = File.expand_path("..", __dir__)
+
+def run_gradle(*tasks)
+  gradlew = File.join(REPO_ROOT, "gradlew")
+  sh("chmod +x #{gradlew}") unless File.executable?(gradlew)
+  sh("cd #{REPO_ROOT} && ./gradlew #{tasks.join(' ')}")
+end
+
+def ensure_google_services_json_for_ci
+  dest = File.join(REPO_ROOT, "androidApp/google-services.json")
+  example = File.join(REPO_ROOT, "androidApp/google-services.json.example")
+  return if File.exist?(dest)
+
+  unless File.exist?(example)
+    UI.user_error!("Missing #{example} — cannot run Android CI without Firebase config.")
+  end
+
+  sh("cp", example, dest)
+  UI.important("CI: using androidApp/google-services.json.example (placeholder Firebase config).")
+end
+
+desc "Android CI: shared:di compile, unit tests, androidApp assembleDebug"
+lane :ci_android do
+  ensure_google_services_json_for_ci
+
+  run_gradle(":shared:di:compileDebugKotlinAndroid")
+  run_gradle(
+    ":shared:di:testDebugUnitTest",
+    ":androidApp:testDebugUnitTest"
+  )
+  run_gradle(":androidApp:assembleDebug")
+end
+
+desc "Desktop CI: JVM tests and desktopApp jar"
+lane :ci_desktop do
+  run_gradle(":shared:di:jvmTest")
+  run_gradle(":sharedUI:jvmTest")
+  run_gradle(":desktopApp:jar")
+end
+
+desc "Web CI: JS and Wasm browser distributions"
+lane :ci_web do
+  run_gradle(":webApp:jsBrowserDistribution")
+  run_gradle(":webApp:wasmJsBrowserDistribution")
+end
+
+desc "iOS CI: SwiftPM fetch, KMP frameworks, Xcode simulator build"
+lane :ci_ios do
+  unless FastlaneCore::Helper.mac?
+    UI.user_error!("ci_ios requires macOS (Xcode).")
+  end
+
+  run_gradle(":platform-observability-firebase:fetchSyntheticImportProjectPackages")
+  run_gradle(
+    ":shared:di:compileKotlinIosSimulatorArm64",
+    ":shared:umbrella:linkDebugFrameworkIosSimulatorArm64",
+    ":platform-observability-firebase:compileKotlinIosSimulatorArm64"
+  )
+
+  ios_script = File.join(__dir__, "scripts", "ios_simulator_build.sh")
+  sh("chmod", "+x", ios_script)
+  sh(ios_script)
+end
+
+desc "Run all CI lanes (skips iOS when not on macOS)"
+lane :ci_all do
+  ci_android
+  ci_desktop
+  ci_web
+  if FastlaneCore::Helper.mac?
+    ci_ios
+  else
+    UI.important("Skipping ci_ios — macOS only")
+  end
+end

@@ -1,0 +1,1 @@
+// public typealias KMPResult = look at swift code how it gets renamed
