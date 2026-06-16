@@ -160,6 +160,8 @@ class DefaultKMPLogger(private val logger: Logger) : KMPLogger
 
 Do **not** duplicate the same binding with both `@ContributesBinding` and `@Provides` for the same type.
 
+For ready-to-use AI prompts that scaffold a full feature (api / spi / impl with data layer, use cases, presentation, and Metro wiring) for each provider option, see [`docs/prompts`](docs/prompts/README.md).
+
 ### 6. Where to look in this repo
 
 | Pattern | Example |
