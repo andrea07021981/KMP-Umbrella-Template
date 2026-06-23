@@ -14,12 +14,25 @@ From the repo root:
 
 ```shell
 chmod +x scripts/rename-package.sh
+
+# Preview changes first (no files modified):
+./scripts/rename-package.sh --dry-run \
+  com.example.umbrellatemplate \
+  com.yourcompany.yourapp \
+  UmbrellaTemplate \
+  YourApp
+
+# Apply:
 ./scripts/rename-package.sh \
   com.example.umbrellatemplate \
   com.yourcompany.yourapp \
   UmbrellaTemplate \
   YourApp
 ```
+
+The script updates Kotlin/Java package paths, Gradle namespaces, `applicationId`, Xcode project settings, Compose resource packages, convention plugin IDs, and related docs. It also moves `src/**/kotlin/<package>/` directories and prunes empty leftovers.
+
+`<old.rootName>` must match `rootProject.name` in `settings.gradle.kts` (used by `swiftPMImport.<RootName>.*` on iOS).
 
 Then manually:
 
