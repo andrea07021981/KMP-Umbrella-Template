@@ -237,4 +237,8 @@ See [CONTRIBUTING.md — Fastlane CI](CONTRIBUTING.md#fastlane-ci) for the lane 
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+This project is licensed under the **[Apache License 2.0](LICENSE)**.
+
+You may use, modify, and distribute this template — including in **proprietary commercial applications** — as long as you comply with the license (retain copyright notices, state changes where required, and include a copy of the license in distributions that ship the licensed code). No additional permission is required from the maintainer.
+
+See [LICENSE](LICENSE) for the full legal text.
