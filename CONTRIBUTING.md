@@ -88,7 +88,7 @@ Run the lanes that match your change before opening a PR. iOS contributions requ
 ## Code style
 
 - Kotlin official code style (`kotlin.code.style=official` in `gradle.properties`).
-- Prefer Metro aggregation (`@ContributesBinding`, `@ContributesTo`) over duplicate explicit bindings.
+- Prefer Metro aggregation (`@ContributesBinding`, `@ContributesIntoSet`, `@ContributesTo`) over duplicate explicit bindings. For multi-feature plugins, use `@ContributesIntoSet` + fold `Set<T>` on the graph; reserve `@IntoSet` for non-constructable contributions (see README “Metro DI” §4).
 - Minimize scope: avoid unrelated refactors in the same PR.
 
 ## Questions and security

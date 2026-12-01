@@ -30,7 +30,10 @@ physically live**.
   `subscribe(onState)` callback for iOS/Swift.
 - **Metro DI**: a feature `XxxGraph` interface folded into `BaseDependencyGraph`; bindings
   aggregated via `@ContributesBinding` / `@ContributesTo` (`generateContributionHints` is enabled
-  by the convention plugin) — no manual binding lists on the graph.
+  by the convention plugin) — no manual binding lists on the graph. For multi-feature plugins
+  (e.g. screen/`PresenterRegistration`-style registries), prefer `@ContributesIntoSet(Scope)` per
+  feature impl and fold `Set<T>` in a graph `@Provides` (`firstNotNullOfOrNull`); use `@IntoSet`
+  only for non-constructable contributions — see root README “Metro DI” §4.
 
 ## What differs
 

@@ -46,19 +46,21 @@ Each app module (`androidApp`, `desktopApp`, `webApp`) has a Gradle guard that p
 
 This template uses [Metro](https://zacsweers.github.io/metro/latest/) with **aggregation** (Anvil-style): implementations in feature/provider modules **contribute** into a single app scope graph in [`shared:di`](shared/di). The KMP convention plugin enables `generateContributionHints` so bindings merge across modules without listing every class on the graph.
 
-Official docs: [Quick Start](https://zacsweers.github.io/metro/latest/quickstart/) · [Aggregation](https://zacsweers.github.io/metro/latest/aggregation/)
+Official docs: [Quick Start](https://zacsweers.github.io/metro/latest/quickstart/) · [Aggregation](https://zacsweers.github.io/metro/latest/aggregation/) · [Bindings / multibindings](https://zacsweers.github.io/metro/latest/bindings/)
 
 ### Mental model
 
 | Piece | Role in this repo |
 |-------|-------------------|
 | `@DependencyGraph(scope = …)` | Declares the app graph; Metro merges all contributions for that scope |
-| `@ContributesBinding` | “This **class** is the implementation of interface X” |
+| `@ContributesBinding` | “This **class** is the **one** implementation of interface X” |
+| `@ContributesIntoSet` | “This **class** is **one of many** implementations collected into `Set<X>`” |
+| `@IntoSet` / `@ElementsIntoSet` | Same set contribution, but from a `@Provides` / `@Binds` in a `@BindingContainer` |
 | `@ContributesTo` + `@BindingContainer` | “This **module object** provides things Metro cannot construct from a constructor” (`@Provides`) |
-| `@Inject` | Optional on `@ContributesBinding` types (implicit inject is on by default); required when you have multiple constructors |
+| `@Inject` | Optional on `@Contributes*` types (implicit inject is on by default); required when you have multiple constructors |
 | `binding<Interface>()` | Use when the bound type is not the only supertype, or you need an explicit binding target |
 
-**Rule of thumb:** prefer `@ContributesBinding` on your own types; use `@ContributesTo` + `@Provides` only for third-party SDKs, factories, or conditional wiring.
+**Rule of thumb:** prefer `@ContributesBinding` / `@ContributesIntoSet` on your own types; use `@ContributesTo` + `@Provides` (with `@IntoSet` when needed) only for third-party SDKs, factories, or conditional wiring.
 
 ### 1. App graph (`shared:di`)
 
@@ -143,7 +145,128 @@ object FirebaseObservabilityBindings {
 
 Kermit `Logger` is provided here; `DefaultKMPLogger` is a `@ContributesBinding` that receives it — see [`LoggerBindings`](shared/core/logger/impl/src/commonMain/kotlin/com/example/umbrellatemplate/core/logger/di/LoggerBindings.kt).
 
-### 4. Scoping and singletons
+### 4. `@ContributesIntoSet` / `@IntoSet` — multibindings (many of one type)
+
+Use when you need **several** implementations of the same type collected into an immutable `Set<T>` — feature plugins, screen registrations, validators, initializers. Prefer this over `@ContributesBinding` when “one winner” is the wrong model and each module should add an entry without a central registry.
+
+Official docs: [Aggregation — `@ContributesIntoSet`](https://zacsweers.github.io/metro/latest/aggregation/#contributesintosetcontributesintomap) · [Bindings — Multibindings](https://zacsweers.github.io/metro/latest/bindings/#multibindings)
+
+#### Pattern: plugin interface → `@ContributesIntoSet` → fold `Set<T>` on the graph
+
+This is the registration style used for multi-feature screens (e.g. a `PresenterRegistration` / `UiRegistration` plugin per feature module):
+
+1. Define a small plugin interface in an **api** module.
+2. Each feature **impl** contributes one class with `@ContributesIntoSet(SomeScope::class)`.
+3. The `@DependencyGraph` for that scope injects `Set<Plugin>` into a `@Provides` and folds it (often `firstNotNullOfOrNull`) into a single factory / facade the app consumes.
+
+```kotlin
+/** API module — one plugin per feature; return null if you don't handle the request. */
+fun interface PresenterRegistration {
+    fun create(screen: Screen, navigator: Navigator): Presenter<*>?
+}
+
+/** Feature impl — contributes into AppScope Set<PresenterRegistration>. */
+@ContributesIntoSet(AppScope::class)
+class AuthPresenterRegistration(
+    private val repository: AuthRepository,
+) : PresenterRegistration {
+    override fun create(screen: Screen, navigator: Navigator): Presenter<*>? =
+        when (screen) {
+            is SignInScreen -> SignInPresenter(repository, navigator)
+            else -> null
+        }
+}
+
+/** Another feature — same set, no central list to update. */
+@ContributesIntoSet(AppScope::class)
+class HomePresenterRegistration(
+    private val repository: HomeRepository,
+) : PresenterRegistration { /* … */ }
+
+/**
+ * Graph for that scope — Metro aggregates every @ContributesIntoSet contribution
+ * into registrations: Set<PresenterRegistration>, then you fold it once.
+ */
+@DependencyGraph(AppScope::class)
+interface AppGraph {
+    val presenterFactory: Presenter.Factory
+
+    @Provides
+    fun providePresenterFactory(
+        registrations: Set<PresenterRegistration>,
+    ): Presenter.Factory =
+        object : Presenter.Factory {
+            override fun create(
+                screen: Screen,
+                navigator: Navigator,
+                context: CircuitContext,
+            ): Presenter<*>? =
+                registrations.firstNotNullOfOrNull { it.create(screen, navigator) }
+        }
+}
+```
+
+**Scoped sets:** contribute to different scopes when the plugins should not mix. Example: `@ContributesIntoSet(AppScope::class)` for signed-out screens, `@ContributesIntoSet(UserScope::class)` for signed-in screens, with a child `@DependencyGraph(UserScope::class)` that folds its own `Set<PresenterRegistration>`:
+
+```kotlin
+@DependencyGraph(UserScope::class)
+interface UserGraph {
+    val presenterFactory: Presenter.Factory
+
+    @Provides
+    fun providePresenterFactory(
+        registrations: Set<PresenterRegistration>,
+    ): Presenter.Factory =
+        object : Presenter.Factory {
+            override fun create(
+                screen: Screen,
+                navigator: Navigator,
+                context: CircuitContext,
+            ): Presenter<*>? =
+                registrations.firstNotNullOfOrNull { it.create(screen, navigator) }
+        }
+}
+
+@ContributesIntoSet(UserScope::class)
+class HomePlaceholderPresenterRegistration(
+    private val sessionHandle: AuthSessionHandle,
+) : PresenterRegistration { /* only present after sign-in */ }
+```
+
+Metro notes that matter for this pattern:
+
+- One declared supertype → that type is the set element. Multiple supertypes → `binding = binding<PresenterRegistration>()`.
+- Set contributions are **additive** and do **not** support `priority`. Use `replaces = […]` or graph `excludes` to drop a contribution.
+- Empty multibindings are a **compile error** by default. If the set may be empty, declare `@Multibinds(allowEmpty = true)` on the accessor.
+- Keep `generateContributionHints` (and `generateContributionHintsInFir` when aggregating into Native/iOS graphs) on so feature modules’ set contributions are visible to the graph module.
+
+#### When to use `@IntoSet` / `@ElementsIntoSet` instead
+
+`@ContributesIntoSet` is for **your** injectable classes (the registration pattern above). Use `@Provides` + `@IntoSet` (or `@ElementsIntoSet`) in a `@ContributesTo` `@BindingContainer` when the contribution is **not** a constructable type you own — SDK values, adapters without `@Inject`, or providing several elements at once:
+
+```kotlin
+@ContributesTo(AppScope::class)
+@BindingContainer
+object ExtraRegistrationBindings {
+
+    @Provides
+    @IntoSet
+    fun provideLegacyRegistration(): PresenterRegistration = LegacyPresenterRegistration()
+
+    @Provides
+    @ElementsIntoSet
+    fun providePlatformRegistrations(): Set<PresenterRegistration> =
+        setOf(PlatformARegistration(), PlatformBRegistration())
+}
+```
+
+Class-level `@ContributesIntoSet` and container `@IntoSet` / `@ElementsIntoSet` merge into the **same** `Set<T>` for that scope.
+
+#### Map multibindings (related)
+
+For keyed lookups use `@ContributesIntoMap` / `@IntoMap` with a map key (`@StringKey`, `@ClassKey`, …). Map contributions support `priority` for the same key; sets do not.
+
+### 5. Scoping and singletons
 
 ```kotlin
 @SingleIn(AppScope::class)
@@ -151,18 +274,18 @@ Kermit `Logger` is provided here; `DefaultKMPLogger` is a `@ContributesBinding` 
 class DefaultKMPLogger(private val logger: Logger) : KMPLogger
 ```
 
-### 5. Adding a new feature module
+### 6. Adding a new feature module
 
 1. Define API in `shared/<feature>/api` (interfaces the graph exposes).
-2. Implement with `@ContributesBinding(AppScope::class)` in `impl` (or in a `platform-*` module for platform code).
+2. Implement with `@ContributesBinding(AppScope::class)` in `impl` (or in a `platform-*` module for platform code). Use `@ContributesIntoSet` when the feature needs **many** plugins of one type instead of a single binding.
 3. Add `implementation(projects.shared.<feature>.impl)` (or the platform module) to the matching source set in [`shared/di/build.gradle.kts`](shared/di/build.gradle.kts).
-4. Extend `BaseDependencyGraph` / `ObservabilityGraph` with new `val` properties — Metro will require bindings for them at compile time.
+4. Extend `BaseDependencyGraph` / `ObservabilityGraph` with new `val` properties — Metro will require bindings for them at compile time. For multibindings, expose `Set<T>` (or declare `@Multibinds(allowEmpty = true)` if empty is allowed).
 
-Do **not** duplicate the same binding with both `@ContributesBinding` and `@Provides` for the same type.
+Do **not** duplicate the same binding with both `@ContributesBinding` and `@Provides` for the same type. Do **not** use `@ContributesBinding` and `@ContributesIntoSet` for the same “one vs many” intent on the same type without a clear design — pick one model.
 
 For ready-to-use AI prompts that scaffold a full feature (api / spi / impl with data layer, use cases, presentation, and Metro wiring) for each provider option, see [`docs/prompts`](docs/prompts/README.md).
 
-### 6. Where to look in this repo
+### 7. Where to look in this repo
 
 | Pattern | Example |
 |---------|---------|
@@ -171,6 +294,7 @@ For ready-to-use AI prompts that scaffold a full feature (api / spi / impl with 
 | Firebase SDK `@Provides` | [`FirebaseSdkBindings`](platform-observability-firebase/src/androidMain/kotlin/com/example/umbrellatemplate/platform/observability/firebase/di/FirebaseSdkBindings.kt) |
 | Platform `@ContributesBinding` | [`FirebaseAnalyticsPlatform`](platform-observability-firebase/src/androidMain/kotlin/com/example/umbrellatemplate/platform/observability/firebase/analytics/FirebaseAnalyticsPlatform.kt) |
 | JVM/JS/Wasm no-ops | [`platform-observability-noop`](platform-observability-noop) |
+| Multibindings (`@ContributesIntoSet` → `Set<T>` fold) | Not shipped in this sample (no Circuit/plugin registry yet) — follow §4 when adding feature plugins / screen registrations |
 
 ## Quickstart
 
